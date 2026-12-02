@@ -93,6 +93,7 @@ function makeFixture({
     inlineExportTables = false,
     wrappedFlushCallback = false,
     alternateGraph = null,
+    scopeStorage = 'ref',
     routeId = 'chat-1'
 } = {}) {
     const names = mergeNames(namesOverrides);
@@ -418,6 +419,12 @@ function makeFixture({
         }
     }];
     const historyComponent = requireModule(names.ids.history)[names.exports.history];
+    function createScopeHook(targetScope) {
+        return {
+            memoizedState: scopeStorage === 'memo' ? [targetScope, []] : {current: targetScope},
+            next: null
+        };
+    }
     function createTargetTree({targetEntries = entries, targetScope = scope, targetChatId = chatId} = {}) {
         const targetFiber = {
             return: null, sibling: null, child: null,
@@ -426,7 +433,7 @@ function makeFixture({
                 conversationId: targetChatId, entries: targetEntries,
                 ref: {current: {scrollToMessage() {}}}
             },
-            memoizedState: {memoizedState: {current: targetScope}, next: null}
+            memoizedState: createScopeHook(targetScope)
         };
         const targetRoot = {return: null, child: targetFiber, sibling: null, stateNode: null};
         targetRoot.stateNode = {current: targetRoot};
@@ -495,7 +502,9 @@ function makeFixture({
 
     function replaceScope(nextScope, targetFiber = currentTree.fiber) {
         scope = nextScope;
-        targetFiber.memoizedState.memoizedState.current = nextScope;
+        const state = targetFiber.memoizedState.memoizedState;
+        if (Array.isArray(state)) state[0] = nextScope;
+        else state.current = nextScope;
     }
 
     function replaceCurrentRoot({targetEntries = entries, targetScope = scope} = {}) {
@@ -532,6 +541,7 @@ function makeFixture({
         paginationSelector: values.paginationSelector,
         assetUrl, importUrls, values, scanCounter, moduleTableStats,
         documentStats, timerStats, entries, pagination, root, createScope,
+        createScopeHook,
         get scope() { return scope; },
         get fiber() { return currentTree.fiber; },
         get currentTree() { return currentTree; },
@@ -653,6 +663,33 @@ test('reads and loads native history with duplicated turn-list consumers and a s
     assert.equal(after.entries.length, 2);
     assert.equal(after.entries[0].messageId, 'message-0');
     assert.equal(after.pagination.complete, true);
+    adapter.dispose();
+});
+
+test('reads and loads native history from a memoized AppScope tuple during pagination polling', async () => {
+    const fixture = makeFixture({scopeStorage: 'memo'});
+    const adapter = await loadCore(fixture).createNativeAdapter(adapterOptions(fixture));
+    const before = adapter.readSnapshot();
+    assert.equal(before.entries.length, 1);
+    assert.equal(before.entries[0].userText, 'hello');
+    assert.equal(before.pagination.canLoadPrevious, true);
+
+    configurePendingPageLoad(fixture);
+    fixture.timerStats.onWait = ({callCount}) => {
+        if (callCount !== 3) return;
+        fixture.entries.unshift(olderEntry('entry-memo', 'message-memo'));
+        fixture.pagination.cursor = 'cursor-memo';
+        fixture.pagination.isLoading = false;
+    };
+
+    const after = await adapter.loadPreviousPage();
+
+    assert.equal(fixture.values.loadCalls, 1);
+    assert.equal(fixture.timerStats.calls, 3);
+    assert.deepEqual(fixture.timerStats.delays, [250, 250, 250]);
+    assert.equal(after.entries.length, 2);
+    assert.equal(after.entries[0].messageId, 'message-memo');
+    assert.equal(after.pagination.cursor, 'cursor-memo');
     adapter.dispose();
 });
 
@@ -1032,22 +1069,36 @@ test('rejects another target added to the same Fiber root without a DOM mutation
     adapter.dispose();
 });
 
-test('rejects another AppScope added to the same Fiber root without a DOM mutation', async () => {
-    const fixture = makeFixture();
-    installQuietMutationObserver(fixture);
-    const adapter = await loadCore(fixture).createNativeAdapter(adapterOptions(fixture));
-    const first = fixture.fiber;
-    first.sibling = {
-        return: fixture.currentRoot, child: null, sibling: null,
-        type: first.type, elementType: first.elementType,
-        memoizedProps: {conversationId: fixture.chatId},
-        memoizedState: {memoizedState: {current: fixture.createScope()}, next: null}
-    };
+test('rejects another AppScope added to the same Fiber root for ref and memo storage', async t => {
+    for (const scopeStorage of ['ref', 'memo']) {
+        await t.test(scopeStorage, async () => {
+            const fixture = makeFixture({scopeStorage});
+            installQuietMutationObserver(fixture);
+            const adapter = await loadCore(fixture).createNativeAdapter(adapterOptions(fixture));
+            const first = fixture.fiber;
+            first.sibling = {
+                return: fixture.currentRoot, child: null, sibling: null,
+                type: first.type, elementType: first.elementType,
+                memoizedProps: {conversationId: fixture.chatId},
+                memoizedState: fixture.createScopeHook(fixture.createScope())
+            };
 
-    assert.throws(() => adapter.readSnapshot(), error => error.code === 'AMBIGUOUS_APP_SCOPE_BINDING');
-    first.sibling = null;
-    assert.equal(adapter.readSnapshot().chatId, fixture.chatId);
-    adapter.dispose();
+            assert.throws(() => adapter.readSnapshot(), error => error.code === 'AMBIGUOUS_APP_SCOPE_BINDING');
+            first.sibling = null;
+            assert.equal(adapter.readSnapshot().chatId, fixture.chatId);
+            adapter.dispose();
+        });
+    }
+});
+
+test('rejects an invalid AppScope wrapper in memoized storage', async () => {
+    const fixture = makeFixture({scopeStorage: 'memo'});
+    fixture.fiber.memoizedState.memoizedState[0].scope = {};
+
+    await assert.rejects(
+        loadCore(fixture).createNativeAdapter(adapterOptions(fixture)),
+        error => error.code === 'APP_SCOPE_BINDING_UNAVAILABLE'
+    );
 });
 
 test('detects a new Fiber root attached to an existing DOM element without a DOM mutation', async () => {
@@ -1159,22 +1210,26 @@ test('re-resolves a new React root during pagination polling when its scope is u
     adapter.dispose();
 });
 
-test('rejects pagination polling when the active AppScope wrapper is replaced', async () => {
-    const fixture = makeFixture();
-    const adapter = await loadCore(fixture).createNativeAdapter(adapterOptions(fixture));
-    configurePendingPageLoad(fixture);
-    fixture.timerStats.onWait = () => {
-        fixture.replaceScope(fixture.createScope({
-            key: 'replacement-state-key',
-            paginationState: {...fixture.pagination}
-        }));
-    };
+test('rejects pagination polling when the active ref or memo AppScope wrapper is replaced', async t => {
+    for (const scopeStorage of ['ref', 'memo']) {
+        await t.test(scopeStorage, async () => {
+            const fixture = makeFixture({scopeStorage});
+            const adapter = await loadCore(fixture).createNativeAdapter(adapterOptions(fixture));
+            configurePendingPageLoad(fixture);
+            fixture.timerStats.onWait = () => {
+                fixture.replaceScope(fixture.createScope({
+                    key: 'replacement-state-key',
+                    paginationState: {...fixture.pagination}
+                }));
+            };
 
-    await assert.rejects(
-        adapter.loadPreviousPage(),
-        error => error.code === 'STALE_NATIVE_ADAPTER'
-    );
-    adapter.dispose();
+            await assert.rejects(
+                adapter.loadPreviousPage(),
+                error => error.code === 'STALE_NATIVE_ADAPTER'
+            );
+            adapter.dispose();
+        });
+    }
 });
 
 test('rejects pagination polling when the conversation state key changes in the same scope', async () => {

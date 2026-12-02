@@ -1,6 +1,6 @@
 # 历史加载与消息导航架构
 
-最后核对：2026-11-20
+最后核对：2026-12-02
 
 本文记录当前工作区中历史加载、右侧横条跳转、ChatGPT 原生定位和后台历史分页的实现方式。测试和源码是实现证据；ChatGPT 的内部 React 接口不是稳定公共契约，升级后需要重新实测。
 
@@ -96,6 +96,22 @@ flowchart TD
 - `locateNativeSearchTarget` / `recoverForegroundTarget`：串行化原生定位，恢复次数上限为 2，避免目标行每次回收都重新触发 `scrollToKey`。见 [locateNativeSearchTarget](../../chatgpt-conversation-navigator.user.js#L8494) 和 [recoverForegroundTarget](../../chatgpt-conversation-navigator.user.js#L8540)。
 - `waitForForegroundSettle`：同时要求目标位置和滚动高度稳定；原生路径稳定后只执行一次校准。见 [waitForForegroundSettle](../../chatgpt-conversation-navigator.user.js#L8658)。
 - `jumpToIdentity`：在原生定位请求开始前就标记 `nativeScrollOwned`，关闭旧 DOM 校正与原生请求之间的竞态窗口。见 [jumpToIdentity](../../chatgpt-conversation-navigator.user.js#L8719)。
+
+## 2026-12-02：AppScope hook 存储变化
+
+Windows Edge 当前会话中，`v0.5.6` 的原生适配器可成功发现 webpack 模块图、历史组件和 turn-list，但构造时复现 `APP_SCOPE_BINDING_UNAVAILABLE`。故障在 `getCachedScopeWrapper`：它只读取 `hook.memoizedState.current`，当前官网的 AppScope hook 已使用 `useMemo`，包装对象存储为 `hook.memoizedState[0]`，完整状态为 `[wrapper, dependencies]`。
+
+实时模块图为 `M3Kf.a`（历史组件）、`OWtl.a`（AppScope）、`dQRk.j`（会话状态）、`FGJH.c`（分页）、`jfiJ.b`（loader）和 `v7qY.flushSync`。历史组件调用 `Q840.y` 获取 scope；该函数源码明确调用 `useMemo(..., [node, token])`。这些标识仅为本次实测证据，不能硬编码为兼容策略。
+
+数组首项中的 wrapper 通过了既有的全部校验：`scope === scopeToken`、`node.token === scopeToken`、`chain.get(scopeToken.id) === node`，并具有 `get/set/watch/when`。直接读取当前分页得到 `complete=false`、cursor 存在、`isLoading=false`、`hasError=false`。按钮消失是绑定失败后无法确认分页能力的结果。
+
+隔离诊断中仅增加 memo tuple 解包、保留其余原校验，即可成功构造 adapter 并读取 5 个条目的快照，`pagination.available=true`、`canLoadPrevious=true`。没有调用 `loadPreviousPage`、滚动、切换会话或启用完整脚本，真实加载和导航回归尚未验证。诊断对象已清理。
+
+正式修复仅扩展 `getCachedScopeWrapper` 的 wrapper 提取：数组状态取首项，否则读取旧 `ref.current`；后续身份、chain、方法校验和歧义拒绝保持一致。分页轮询也复用该提取函数，所以同时支持新存储形状的绑定重验。回归覆盖 memo 快照、异步分页轮询、无效绑定，以及 ref/memo 两种存储的歧义与 scope 替换拒绝。原源码下新增 memo 回归失败，修复后 native-adapter 的 38 项和全量 172 项测试均通过。
+
+完整工作区脚本在独立 Edge 标签页验证：历史按钮可见且可用，点击后条目从 5 增加到 9，原生历史加载完成后按钮隐藏；原先未挂载的首条用户消息可跳转并稳定在约 `y=60px`，大纲的 3 个标题可展开并点击定位。切换到另一个会话再返回，原生历史绑定均恢复，未出现 AppScope 绑定错误。切换期间曾短暂出现 `ACTIVE_CONVERSATION_NOT_FOUND`，随后既有重试恢复为 ready。
+
+另记录与本次适配无关的已有边界：点击末条消息后，目标已挂载且位于约 `y=530px`，滚动容器已经到底，但横条仍高亮前一条；在未改动的 `HEAD`/`0.5.6` 中也复现（`y=529px`）。此项不阻塞本次历史绑定修复，未修改导航逻辑。测试标签页已关闭，原页面仍停用脚本，大纲偏好保持原值。恢复点见 [2026-12-02 修复交接](../handoffs/2026-12-02-app-scope-binding.md)。
 
 ## 2026-11-20 的接口实测
 

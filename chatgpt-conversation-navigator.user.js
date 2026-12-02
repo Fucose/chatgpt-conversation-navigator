@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Conversation Navigator
 // @namespace    https://github.com/Fucose
-// @version      0.5.6
+// @version      0.5.7
 // @description  ChatGPT 对话导航：悬停预览、加载完整历史、回复大纲与章节跳转。
 // @author       Fucose
 // @homepageURL  https://gist.github.com/Fucose/fc9f1963666d75e7f93a5edceae137c7
@@ -2120,8 +2120,8 @@
             let hook = fiber?.memoizedState;
             while (isObject(hook) && !visitedHooks.has(hook)) {
                 visitedHooks.add(hook);
-                const ref = hook.memoizedState;
-                const wrapper = ref?.current;
+                const state = hook.memoizedState;
+                const wrapper = Array.isArray(state) ? state[0] : state?.current;
                 let exactChainBinding = false;
                 if (
                     isObject(wrapper) &&
@@ -10772,7 +10772,7 @@
      ******************************************************************/
 
     function init() {
-        console.info('[Conversation Navigator] Started (0.5.6)');
+        console.info('[Conversation Navigator] Started (0.5.7)');
         initializeReplyOutlinePreferences();
         currentChatIdentity = getChatIdentity();
         ensureUI();
