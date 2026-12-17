@@ -1,6 +1,6 @@
 # 历史加载与消息导航架构
 
-最后核对：2026-12-02
+最后核对：2026-12-17
 
 本文记录当前工作区中历史加载、右侧横条跳转、ChatGPT 原生定位和后台历史分页的实现方式。测试和源码是实现证据；ChatGPT 的内部 React 接口不是稳定公共契约，升级后需要重新实测。
 
@@ -96,6 +96,12 @@ flowchart TD
 - `locateNativeSearchTarget` / `recoverForegroundTarget`：串行化原生定位，恢复次数上限为 2，避免目标行每次回收都重新触发 `scrollToKey`。见 [locateNativeSearchTarget](../../chatgpt-conversation-navigator.user.js#L8494) 和 [recoverForegroundTarget](../../chatgpt-conversation-navigator.user.js#L8540)。
 - `waitForForegroundSettle`：同时要求目标位置和滚动高度稳定；原生路径稳定后只执行一次校准。见 [waitForForegroundSettle](../../chatgpt-conversation-navigator.user.js#L8658)。
 - `jumpToIdentity`：在原生定位请求开始前就标记 `nativeScrollOwned`，关闭旧 DOM 校正与原生请求之间的竞态窗口。见 [jumpToIdentity](../../chatgpt-conversation-navigator.user.js#L8719)。
+
+## 2026-12-17：历史模块与回复标题兼容问题
+
+- Windows Edge 的现有项目会话中，动态发现成功找到 webpack runtime 和包含历史分页锚点的 loader。loader 通过 `require.zO(id, 8)` 引入分页选择器，读取形式为 `scope.get(alias.a.d, conversationId)`。`0.5.7` 源码分析器只记录直接 `require(id)` 并识别单层静态成员，得到零个 loader 候选，adapter 返回 `NATIVE_MODULE_SOURCE_UNSUPPORTED`。分页状态因此未知，右侧加载按钮按现有规则隐藏。
+- 同一个会话的回复同时存在两种标题标记。使用旧类名或 `data-d-component="title"` 的标题可识别，使用 `Ro3lZr7V` 且无该属性的标题被漏掉。当前回复已成功选中，DOM 含 17 个标题，大纲采集为 0。浏览器取证与验证边界见[诊断交接](../handoffs/2026-12-17-history-and-outline-diagnosis.md)。
+- `0.5.8` 解析器支持两个实测的 `require.zO(id, mode)` 模式（2、8），将 `alias.a.export` 解析为底层模块的静态导出。同一个历史模块内，共用分页、AppScope、会话键和 React flush 导出的组件可以共同参与 Fiber 绑定，独立或冲突的模块图仍被拒绝。大纲同时识别旧标记和新版 Markdown 标题类名。见[修复交接](../handoffs/2026-12-17-history-and-outline-fix.md)。
 
 ## 2026-12-02：AppScope hook 存储变化
 

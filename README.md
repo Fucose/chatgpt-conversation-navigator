@@ -20,5 +20,6 @@
 
 ## 更新
 
-- **0.5.7（未发布）**：兼容 ChatGPT 新版 AppScope 存储方式，恢复因 `APP_SCOPE_BINDING_UNAVAILABLE` 而消失的“加载全部历史”按钮。
+- **0.5.8**：适配 ChatGPT 新版历史分页模块，恢复因 `NATIVE_MODULE_SOURCE_UNSUPPORTED` 隐藏的“加载全部历史”按钮，并识别新版 Markdown 标题以恢复回复大纲。
+- **0.5.7**：兼容 ChatGPT 新版 AppScope 存储方式，恢复因 `APP_SCOPE_BINDING_UNAVAILABLE` 而消失的“加载全部历史”按钮。
 - **0.5.6**：适配 ChatGPT 新版历史消息列表和用户消息结构，修复“加载全部历史”与导航定位兼容问题；限制虚拟列表的重复定位，并在布局稳定后做一次顶部校准，避免长回复之间切换时持续上下跳动。

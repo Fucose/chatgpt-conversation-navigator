@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Conversation Navigator
 // @namespace    https://github.com/Fucose
-// @version      0.5.7
+// @version      0.5.8
 // @description  ChatGPT 对话导航：悬停预览、加载完整历史、回复大纲与章节跳转。
 // @author       Fucose
 // @homepageURL  https://gist.github.com/Fucose/fc9f1963666d75e7f93a5edceae137c7
@@ -863,48 +863,41 @@
                 start += 1;
                 end -= 1;
             }
-            const object = tokens[start];
-            if (object?.type !== 'identifier') return null;
+            const member = getMemberPathAt(tokens, start);
+            return member?.end === end ? member : null;
+        }
 
-            if (
-                tokens[start + 1]?.value === '.' &&
-                tokens[start + 2]?.type === 'identifier' &&
-                start + 3 === end
-            ) {
-                return {object: object.value, property: tokens[start + 2].value};
+        function getMemberPropertyAt(tokens, start) {
+            if (tokens[start]?.value === '.' && tokens[start + 1]?.type === 'identifier') {
+                return {property: tokens[start + 1].value, end: start + 2};
             }
             if (
-                tokens[start + 1]?.value === '[' &&
-                tokens[start + 2]?.type === 'string' &&
-                pairs.get(start + 1) === start + 3 &&
-                start + 4 === end
+                tokens[start]?.value === '[' &&
+                tokens[start + 1]?.type === 'string' &&
+                tokens[start + 2]?.value === ']'
             ) {
-                return {object: object.value, property: tokens[start + 2].value};
+                return {property: tokens[start + 1].value, end: start + 3};
             }
             return null;
         }
 
-        function getMemberAt(tokens, index) {
-            const object = tokens[index];
+        function getMemberPathAt(tokens, start) {
+            const object = tokens[start];
             if (object?.type !== 'identifier') return null;
-            if (tokens[index + 1]?.value === '.' && tokens[index + 2]?.type === 'identifier') {
-                return {object: object.value, property: tokens[index + 2].value, end: index + 3};
-            }
-            if (
-                tokens[index + 1]?.value === '[' &&
-                tokens[index + 2]?.type === 'string' &&
-                tokens[index + 3]?.value === ']'
-            ) {
-                return {object: object.value, property: tokens[index + 2].value, end: index + 4};
-            }
-            return null;
+            const first = getMemberPropertyAt(tokens, start + 1);
+            if (!first) return null;
+            const second = getMemberPropertyAt(tokens, first.end);
+            return second
+                ? {object: object.value, wrapper: first.property, property: second.property, end: second.end}
+                : {object: object.value, wrapper: null, ...first};
         }
 
         function getMemberCalls(parsed, start = 0, end = parsed.tokens.length) {
             const {tokens, pairs} = parsed;
             const calls = [];
             for (let index = start; index < end; index += 1) {
-                const member = getMemberAt(tokens, index);
+                if (['.', '?.'].includes(tokens[index - 1]?.value)) continue;
+                const member = getMemberPathAt(tokens, index);
                 if (!member) continue;
 
                 let openIndex = member.end;
@@ -922,8 +915,7 @@
                         ? index - 3
                         : index;
                 calls.push({
-                    object: member.object,
-                    property: member.property,
+                    ...member,
                     start: calleeStart,
                     args: splitTokenRange(tokens, pairs, openIndex + 1, closeIndex),
                 });
@@ -1177,24 +1169,35 @@
 
             if (requireName) {
                 for (let index = 0; index < tokens.length; index += 1) {
+                    const alias = tokens[index - 2];
                     if (
                         tokens[index].value !== requireName ||
-                        tokens[index + 1]?.value !== '(' ||
-                        pairs.get(index + 1) === undefined
+                        tokens[index - 1]?.value !== '=' ||
+                        alias?.type !== 'identifier'
                     ) continue;
-                    const args = splitTokenRange(tokens, pairs, index + 2, pairs.get(index + 1));
+                    const helper = getMemberPropertyAt(tokens, index + 1);
+                    if (helper && helper.property !== 'zO') continue;
+                    const open = helper?.end ?? index + 1;
+                    const close = pairs.get(open);
+                    if (tokens[open]?.value !== '(' || close === undefined) continue;
+                    const args = splitTokenRange(tokens, pairs, open + 1, close);
                     const moduleId = getStaticModuleId(tokens, args[0]);
-                    const alias = tokens[index - 2];
-                    if (moduleId !== null && tokens[index - 1]?.value === '=' && alias?.type === 'identifier') {
-                        imports.set(alias.value, moduleId);
-                    }
+                    if (moduleId === null) continue;
+                    if (helper && (
+                        args.length !== 2 ||
+                        args[1][1] - args[1][0] !== 1 ||
+                        !['2', '8'].includes(tokens[args[1][0]]?.value) ||
+                        tokens[args[1][0]]?.type !== 'number'
+                    )) continue;
+                    // The two-argument lazy namespace helper exposes require(id) through .a.
+                    imports.set(alias.value, {moduleId, wrapper: helper ? 'a' : null});
                 }
             }
 
             if (exportsName) {
                 for (let index = 0; index < tokens.length; index += 1) {
                     if (tokens[index].value !== exportsName) continue;
-                    const member = getMemberAt(tokens, index);
+                    const member = getMemberPropertyAt(tokens, index + 1);
                     if (
                         member &&
                         tokens[member.end]?.value === '=' &&
@@ -1207,7 +1210,7 @@
 
             if (requireName && exportsName) {
                 for (const call of getMemberCalls(parsed)) {
-                    if (call.object !== requireName || call.property !== 'd' || call.args.length < 2) continue;
+                    if (call.object !== requireName || call.wrapper || call.property !== 'd' || call.args.length < 2) continue;
                     const firstArg = call.args[0];
                     if (firstArg[1] - firstArg[0] !== 1 || tokens[firstArg[0]]?.value !== exportsName) continue;
                     const getterRange = call.args[1];
@@ -1253,6 +1256,14 @@
                 getFunctionForLocal(factory, factory.exports.get(exportName));
         }
 
+        function resolveImportedMember(factory, member) {
+            if (!member) return null;
+            const dependency = factory.imports.get(member.object);
+            return dependency && dependency.wrapper === member.wrapper
+                ? {moduleId: dependency.moduleId, exportName: member.property}
+                : null;
+        }
+
         function getLoaderCandidates(factory) {
             if (!factory.anchorsPresent) return [];
             const candidates = [];
@@ -1272,19 +1283,19 @@
                 for (const call of getMemberCalls(factory.parsed, fn.start, fn.end)) {
                     if (
                         call.object !== fn.params[0] ||
+                        call.wrapper ||
                         call.property !== 'get' ||
                         call.args.length < 2 ||
                         call.args[1][1] - call.args[1][0] !== 1 ||
                         tokens[call.args[1][0]]?.value !== fn.params[1]
                     ) continue;
-                    const selector = readStaticMember(tokens, pairs, ...call.args[0]);
-                    const paginationId = selector && factory.imports.get(selector.object);
-                    if (!selector || paginationId === undefined) continue;
+                    const selector = resolveImportedMember(factory, readStaticMember(tokens, pairs, ...call.args[0]));
+                    if (!selector) continue;
                     candidates.push({
                         loaderId: factory.id,
                         loaderExport: exportName,
-                        paginationId,
-                        paginationExport: selector.property,
+                        paginationId: selector.moduleId,
+                        paginationExport: selector.exportName,
                     });
                 }
             }
@@ -1295,15 +1306,12 @@
             const {tokens, pairs} = factory.parsed;
             for (const call of getMemberCalls(factory.parsed, fn.start, fn.end)) {
                 if (
-                    !factory.imports.has(call.object) ||
+                    !resolveImportedMember(factory, call) ||
                     getAssignedIdentifier(tokens, pairs, call.start) !== local ||
                     !call.args.length
                 ) continue;
-                const selector = readStaticMember(tokens, pairs, ...call.args[0]);
-                const selectorId = selector && factory.imports.get(selector.object);
-                if (selector && selectorId !== undefined) {
-                    return {moduleId: selectorId, exportName: selector.property};
-                }
+                const selector = resolveImportedMember(factory, readStaticMember(tokens, pairs, ...call.args[0]));
+                if (selector) return selector;
             }
             return null;
         }
@@ -1311,10 +1319,10 @@
         function usesPaginationSelector(factory, fn, paginationId, paginationExport) {
             const {tokens, pairs} = factory.parsed;
             return getMemberCalls(factory.parsed, fn.start, fn.end).some(call => {
-                if (!factory.imports.has(call.object) || !call.args.length) return false;
-                const selector = readStaticMember(tokens, pairs, ...call.args[0]);
-                return selector?.property === paginationExport &&
-                    factory.imports.get(selector.object) === paginationId &&
+                if (!resolveImportedMember(factory, call) || !call.args.length) return false;
+                const selector = resolveImportedMember(factory, readStaticMember(tokens, pairs, ...call.args[0]));
+                return selector?.exportName === paginationExport &&
+                    selector.moduleId === paginationId &&
                     Boolean(getAssignedIdentifier(tokens, pairs, call.start));
             });
         }
@@ -1493,21 +1501,18 @@
                     nestedRanges.some(item => call.start >= item.start && call.start < item.end) ||
                     !isCallbackBodyTopLevel(parsed, callback, call.start)
                 ) continue;
-                const moduleId = factory.imports.get(call.object);
+                const member = resolveImportedMember(factory, call);
                 if (
-                    moduleId === undefined ||
+                    !member ||
                     call.args.length !== 1 ||
                     readIdentifierRange(parsed, ...call.args[0]) !== callback.parameter ||
                     call.object === callback.parameter
                 ) continue;
 
-                if (call.object !== callback.parameter) {
-                    const names = new Set([...shadowedNames, call.object]);
-                    if (hasCallbackShadow(parsed, callback, names, nestedRanges)) continue;
-                }
+                const names = new Set([...shadowedNames, call.object]);
+                if (hasCallbackShadow(parsed, callback, names, nestedRanges)) continue;
 
-                const member = {object: call.object, property: call.property, moduleId};
-                candidates.set(JSON.stringify([moduleId, call.property]), member);
+                candidates.set(JSON.stringify(member), member);
             }
             return candidates.size === 1 ? candidates.values().next().value : null;
         }
@@ -1536,9 +1541,10 @@
                     if (!fn) continue;
                     const {tokens, pairs} = factory.parsed;
                     for (const call of getMemberCalls(factory.parsed, fn.start, fn.end)) {
+                        const callee = resolveImportedMember(factory, call);
                         if (
-                            factory.imports.get(call.object) !== loader.loaderId ||
-                            call.property !== loader.loaderExport ||
+                            callee?.moduleId !== loader.loaderId ||
+                            callee.exportName !== loader.loaderExport ||
                             call.args.length < 3
                         ) continue;
 
@@ -1550,19 +1556,14 @@
                             : null;
                         const directFlush = readStaticMember(tokens, pairs, ...call.args[2]);
                         const flush = directFlush
-                            ? {
-                                ...directFlush,
-                                moduleId: factory.imports.get(directFlush.object),
-                            }
+                            ? resolveImportedMember(factory, directFlush)
                             : getWrappedImportedMember(factory, call.args[2]);
                         const scope = scopeLocal && findHookInitializer(factory, fn, scopeLocal);
                         const state = keyLocal && findHookInitializer(factory, fn, keyLocal);
-                        const reactDomId = flush?.moduleId;
                         if (
                             !scope ||
                             !state ||
                             !flush ||
-                            reactDomId === undefined ||
                             !usesPaginationSelector(factory, fn, loader.paginationId, loader.paginationExport)
                         ) continue;
 
@@ -1575,8 +1576,8 @@
                             paginationExport: loader.paginationExport,
                             loaderId: loader.loaderId,
                             loaderExport: loader.loaderExport,
-                            reactDomId,
-                            reactDomExport: flush.property,
+                            reactDomId: flush.moduleId,
+                            reactDomExport: flush.exportName,
                             historyId: factory.id,
                             historyExport,
                         });
@@ -1675,7 +1676,12 @@
             }
 
             const unique = new Map();
-            for (const graph of connected) unique.set(JSON.stringify(graph), graph);
+            for (const {historyExport, ...graph} of connected) {
+                // The same module can export a pagination sentinel and a prefetch component.
+                const key = JSON.stringify(graph);
+                if (!unique.has(key)) unique.set(key, {...graph, historyExports: new Set()});
+                unique.get(key).historyExports.add(historyExport);
+            }
             if (unique.size > 1) {
                 fail('NATIVE_MODULE_DISCOVERY_AMBIGUOUS', 'More than one source-linked ChatGPT history module graph was found.');
             }
@@ -1940,9 +1946,9 @@
                 ['pagination', graph.paginationId, graph.paginationExport],
                 ['loader', graph.loaderId, graph.loaderExport],
                 ['reactDom', graph.reactDomId, graph.reactDomExport],
-                ['historySource', graph.historyId, graph.historyExport],
             ];
             const exportsByName = {};
+            let historyComponents;
             try {
                 for (const [name, id, exportName] of selected) {
                     if (!Object.prototype.hasOwnProperty.call(requireFunction.m, id)) {
@@ -1951,6 +1957,11 @@
                     const namespace = requireFunction(id);
                     exportsByName[name] = namespace?.[exportName];
                 }
+                if (!Object.prototype.hasOwnProperty.call(requireFunction.m, graph.historyId)) {
+                    fail('NATIVE_MODULE_EXPORT_SHAPE_UNKNOWN', 'A source-linked ChatGPT navigation module is missing.');
+                }
+                const historyNamespace = requireFunction(graph.historyId);
+                historyComponents = new Set([...graph.historyExports].map(name => historyNamespace?.[name]));
             } catch (error) {
                 if (error instanceof NativeAdapterError) throw error;
                 fail('NATIVE_MODULE_EXPORT_SHAPE_UNKNOWN', 'A source-linked ChatGPT navigation module could not be loaded.');
@@ -1961,7 +1972,6 @@
             const paginationSelector = exportsByName.pagination;
             const loadPrevious = exportsByName.loader;
             const flushSync = exportsByName.reactDom;
-            const historyComponent = exportsByName.historySource;
 
             if (
                 !isObject(scopeToken) ||
@@ -1971,7 +1981,7 @@
                 paginationSelector == null ||
                 typeof loadPrevious !== 'function' ||
                 typeof flushSync !== 'function' ||
-                typeof historyComponent !== 'function'
+                [...historyComponents].some(component => typeof component !== 'function')
             ) {
                 fail('NATIVE_MODULE_EXPORT_SHAPE_UNKNOWN', 'The current ChatGPT navigation module exports have changed.');
             }
@@ -1982,7 +1992,7 @@
                 paginationSelector,
                 loadPrevious,
                 flushSync,
-                historyComponent,
+                historyComponents,
             };
         }
 
@@ -2157,11 +2167,11 @@
             return wrappers.values().next().value || null;
         }
 
-        function findAppScopeBinding({fibers, chatId, historyComponent, scopeToken}) {
+        function findAppScopeBinding({fibers, chatId, historyComponents, scopeToken}) {
             const bindings = new Map();
             for (const fiber of fibers) {
                 if (
-                    (fiber?.type !== historyComponent && fiber?.elementType !== historyComponent) ||
+                    (!historyComponents.has(fiber?.type) && !historyComponents.has(fiber?.elementType)) ||
                     fiber.memoizedProps?.conversationId !== chatId
                 ) {
                     continue;
@@ -2695,7 +2705,7 @@
                 const binding = findAppScopeBinding({
                     fibers: tree.fibers,
                     chatId: requestedChatId,
-                    historyComponent: modules.historyComponent,
+                    historyComponents: modules.historyComponents,
                     scopeToken: modules.scopeToken,
                 });
                 if (!binding) {
@@ -9453,13 +9463,13 @@
 
     function getReplyHeadingEntries(context) {
         if (!context?.reply?.isConnected) return [];
-        const selector =
-            'h1.Heading-Ro3lZr, h2.Heading-Ro3lZr, ' +
-            'h3.Heading-Ro3lZr, h4.Heading-Ro3lZr, ' +
-            'h5.Heading-Ro3lZr, h6.Heading-Ro3lZr, ' +
-            'h1[data-d-component="title"], h2[data-d-component="title"], ' +
-            'h3[data-d-component="title"], h4[data-d-component="title"], ' +
-            'h5[data-d-component="title"], h6[data-d-component="title"]';
+        const selector = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6']
+            .flatMap(tag => [
+                `${tag}.Heading-Ro3lZr`,
+                `${tag}.Ro3lZr7V`,
+                `${tag}[data-d-component="title"]`
+            ])
+            .join(', ');
         const matches = Array.from(context.reply.querySelectorAll(selector));
         if (context.reply.matches?.(selector)) matches.unshift(context.reply);
 
@@ -10772,7 +10782,7 @@
      ******************************************************************/
 
     function init() {
-        console.info('[Conversation Navigator] Started (0.5.7)');
+        console.info('[Conversation Navigator] Started (0.5.8)');
         initializeReplyOutlinePreferences();
         currentChatIdentity = getChatIdentity();
         ensureUI();

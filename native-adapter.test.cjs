@@ -92,6 +92,8 @@ function makeFixture({
     realShape = false,
     inlineExportTables = false,
     wrappedFlushCallback = false,
+    lazyImports = false,
+    siblingHistoryExport = false,
     alternateGraph = null,
     scopeStorage = 'ref',
     routeId = 'chat-1'
@@ -156,6 +158,7 @@ function makeFixture({
     requireModule.m = moduleMap;
     requireModule.c = moduleCache;
     requireModule.__fixtureValues = values;
+    requireModule.zO = id => ({get a() { return requireModule(id); }});
     requireModule.d = (exportsObject, definitions, values) => {
         for (const key of Object.keys(definitions)) {
             if (Object.prototype.hasOwnProperty.call(exportsObject, key)) continue;
@@ -172,6 +175,12 @@ function makeFixture({
     function addExport(kind, local) {
         if (missingExport === kind) return '';
         return exportStatement(local, names.exports[kind], exportStyle, names.locals);
+    }
+
+    function importStatement(locals, alias, id, lazyMode) {
+        const requireCall = locals.factoryRequireArg + (lazyMode ? '.zO' : '');
+        return 'const ' + alias + ' = ' + requireCall + '(' +
+            JSON.stringify(id) + (lazyMode ? ', ' + lazyMode : '') + ');';
     }
 
     const requireArg = names.locals.factoryRequireArg;
@@ -202,11 +211,12 @@ function makeFixture({
 
     function makeLoaderBody(graphNames, suffix = '') {
         const l = graphNames.locals;
-        const paginationRef = member(l.paginationDep, graphNames.exports.pagination, referenceStyle);
-        const accountRef = member(l.paginationDep, graphNames.exports.account, referenceStyle);
+        const paginationNamespace = lazyImports ? l.paginationDep + '.a' : l.paginationDep;
+        const paginationRef = member(paginationNamespace, graphNames.exports.pagination, referenceStyle);
+        const accountRef = member(paginationNamespace, graphNames.exports.account, referenceStyle);
         const scopeArg = l.loaderScopeArg, cidArg = l.loaderCidArg, flushArg = l.loaderFlushArg;
         return [
-            'const ' + l.paginationDep + ' = ' + l.factoryRequireArg + '(' + JSON.stringify(graphNames.ids.pagination) + ');',
+            importStatement(l, l.paginationDep, graphNames.ids.pagination, lazyImports ? 8 : null),
             'async function ' + l.loaderFunction + '(' + scopeArg + ', ' + cidArg + ', ' + flushArg + ') {',
             '    ' + scopeArg + '.get(' + accountRef + ');',
             '    let page = ' + scopeArg + '.get(' + paginationRef + ', ' + cidArg + ');',
@@ -250,11 +260,11 @@ function makeFixture({
         const l = graphNames.locals;
         const e = graphNames.exports;
         const ids = graphNames.ids;
-        const scopeRef = member(l.scopeDep, e.scope, referenceStyle);
+        const scopeRef = member(lazyImports ? l.scopeDep + '.a' : l.scopeDep, e.scope, referenceStyle);
         const stateRef = member(l.stateDep, e.state, referenceStyle);
-        const paginationRef = member(l.paginationDep, e.pagination, referenceStyle);
-        const loaderRef = member(l.loaderDep, e.loader, referenceStyle);
-        const flushRef = member(l.reactDep, e.react, referenceStyle);
+        const paginationRef = member(lazyImports ? l.paginationDep + '.a' : l.paginationDep, e.pagination, referenceStyle);
+        const loaderRef = member(lazyImports ? l.loaderDep + '.a' : l.loaderDep, e.loader, referenceStyle);
+        const flushRef = member(lazyImports ? l.reactDep + '.a' : l.reactDep, e.react, referenceStyle);
         const useScopeRef = member(l.hooksDep, e.hookScope, referenceStyle);
         const useValueRef = member(l.hooksDep, e.hookValue, referenceStyle);
         let loaderFlushArgument = flushRef;
@@ -299,23 +309,32 @@ function makeFixture({
             ].join('\n');
         }
 
+        function componentStatements(local, exportName, flushArgument) {
+            return [
+                'function ' + local + '(props) {',
+                '    const ' + l.conversationValue + ' = props.conversationId;',
+                '    const ' + l.scopeValue + ' = ' + invoke(useScopeRef, callStyle) + '(' + scopeRef + ');',
+                '    const ' + l.keyValue + ' = ' + invoke(useValueRef, callStyle) + '(' + stateRef + ', ' + l.conversationValue + ');',
+                '    const ' + l.pageValue + ' = ' + invoke(useValueRef, callStyle) + '(' + paginationRef + ', ' + l.keyValue + ' ?? ' + l.conversationValue + ');',
+                '    const ' + l.callbackValue + ' = () => ' + invoke(loaderRef, callStyle) + '(' + l.scopeValue + ', ' + l.keyValue + ', ' + flushArgument + ');',
+                '    const observer = new IntersectionObserver(() => ' + l.callbackValue + '());',
+                '    return {scope: ' + l.scopeValue + ', key: ' + l.keyValue + ', page: ' + l.pageValue + ', observer: observer};',
+                '}',
+                exportStatement(local, exportName, exportStyle, l)
+            ];
+        }
+        const lazyMode = lazyImports ? 8 : null;
         return [
-            'const ' + l.scopeDep + ' = ' + l.factoryRequireArg + '(' + JSON.stringify(ids.scope) + ');',
-            'const ' + l.stateDep + ' = ' + l.factoryRequireArg + '(' + JSON.stringify(ids.state) + ');',
-            'const ' + l.paginationDep + ' = ' + l.factoryRequireArg + '(' + JSON.stringify(ids.pagination) + ');',
-            'const ' + l.loaderDep + ' = ' + l.factoryRequireArg + '(' + JSON.stringify(ids.loader) + ');',
-            'const ' + l.reactDep + ' = ' + l.factoryRequireArg + '(' + JSON.stringify(ids.react) + ');',
-            'const ' + l.hooksDep + ' = ' + l.factoryRequireArg + '(' + JSON.stringify(ids.hooks) + ');',
-            'function ' + l.componentFunction + '(props) {',
-            '    const ' + l.conversationValue + ' = props.conversationId;',
-            '    const ' + l.scopeValue + ' = ' + invoke(useScopeRef, callStyle) + '(' + scopeRef + ');',
-            '    const ' + l.keyValue + ' = ' + invoke(useValueRef, callStyle) + '(' + stateRef + ', ' + l.conversationValue + ');',
-            '    const ' + l.pageValue + ' = ' + invoke(useValueRef, callStyle) + '(' + paginationRef + ', ' + l.keyValue + ' ?? ' + l.conversationValue + ');',
-            '    const ' + l.callbackValue + ' = () => ' + invoke(loaderRef, callStyle) + '(' + l.scopeValue + ', ' + l.keyValue + ', ' + loaderFlushArgument + ');',
-            '    const observer = new IntersectionObserver(() => ' + l.callbackValue + '());',
-            '    return {scope: ' + l.scopeValue + ', key: ' + l.keyValue + ', page: ' + l.pageValue + ', observer: observer};',
-            '}',
-            exportStatement(l.componentFunction, e.history, exportStyle, l)
+            importStatement(l, l.scopeDep, ids.scope, lazyMode),
+            importStatement(l, l.stateDep, ids.state),
+            importStatement(l, l.paginationDep, ids.pagination, lazyMode),
+            importStatement(l, l.loaderDep, ids.loader, lazyMode),
+            importStatement(l, l.reactDep, ids.react, lazyImports ? 2 : null),
+            importStatement(l, l.hooksDep, ids.hooks),
+            ...componentStatements(l.componentFunction, e.history, loaderFlushArgument),
+            ...(siblingHistoryExport
+                ? componentStatements('PrefetchHistory', 'prefetchHistory', flushRef)
+                : [])
         ].join('\n');
     }
 
@@ -781,6 +800,31 @@ test('discovers the renamed React export inside the loader callback wrapper', as
     assert.equal(fixture.values.lastRequest.endpoint, '/conversations/{conversation_id}/messages');
     assert.equal(after.entries.length, 2);
     assert.equal(after.pagination.complete, true);
+    adapter.dispose();
+});
+
+test('loads through lazy webpack namespaces and either equivalent history component export', async () => {
+    const fixture = makeFixture({
+        lazyImports: true,
+        siblingHistoryExport: true,
+        wrappedFlushCallback: 'valid',
+        callStyle: 'babel',
+        exportStyle: 'namespace',
+        scopeStorage: 'memo'
+    });
+    const adapter = await loadCore(fixture).createNativeAdapter(adapterOptions(fixture));
+    assert.equal(adapter.readSnapshot().pagination.canLoadPrevious, true);
+
+    const {prefetchHistory} = fixture.webpackRequire(BASE_NAMES.ids.history);
+    fixture.fiber.type = prefetchHistory;
+    fixture.fiber.elementType = prefetchHistory;
+    assert.equal(adapter.readSnapshot().pagination.canLoadPrevious, true);
+
+    const after = await adapter.loadPreviousPage();
+    assert.equal(after.entries.length, 2);
+    assert.equal(after.pagination.complete, true);
+    assert.equal(fixture.values.loadCalls, 1);
+    assert.equal(fixture.values.flushCalls, 1);
     adapter.dispose();
 });
 

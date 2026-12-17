@@ -126,6 +126,7 @@ test('mixed reply heading variants keep DOM order and levels within the current 
         },
         {tagName: 'H1', className: 'Heading-Ro3lZr', text: 'Old second'},
         {tagName: 'H5', className: 'Heading-Ro3lZr', text: 'Old third'},
+        {tagName: 'H6', className: 'Ro3lZr7V', text: 'Current Markdown heading'},
         {
             tagName: 'H2',
             className: 'RenamedTitle-kLmNoP',
@@ -148,6 +149,7 @@ test('mixed reply heading variants keep DOM order and levels within the current 
             {text: 'New first', level: 3},
             {text: 'Old second', level: 1},
             {text: 'Old third', level: 5},
+            {text: 'Current Markdown heading', level: 6},
             {text: 'New fourth', level: 2}
         ]
     );
